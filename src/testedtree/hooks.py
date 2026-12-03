@@ -352,22 +352,34 @@ def claude_settings(command: str = "testedtree hook claude") -> dict[str, Any]:
     return {"hooks": {ev: json.loads(json.dumps(entry)) for ev in CLAUDE_EVENTS}}
 
 
+def _hook_list(entry: dict[str, Any]) -> list[Any]:
+    found = entry.get("hooks")
+    return found if isinstance(found, list) else []
+
+
 def merge_claude_settings(path: Path, command: str = "testedtree hook claude") -> bool:
     """Add our hooks to a Claude Code settings file. Returns False if already there."""
     data: dict[str, Any] = {}
     if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}: not valid JSON ({exc}); fix it or pass --settings with another file") from exc
         if not isinstance(data, dict):
             raise ValueError(f"{path}: not a JSON object")
     hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError(f"{path}: \"hooks\" must be an object, found {type(hooks).__name__}")
     changed = False
     for ev, entries in claude_settings(command)["hooks"].items():
         lst = hooks.setdefault(ev, [])
+        if not isinstance(lst, list):
+            raise ValueError(f"{path}: hooks.{ev} must be a list, found {type(lst).__name__}")
         present = any(
             "testedtree hook claude" in str(h.get("command", ""))
             for e in lst
             if isinstance(e, dict)
-            for h in e.get("hooks", [])
+            for h in _hook_list(e)
             if isinstance(h, dict)
         )
         if not present:

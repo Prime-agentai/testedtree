@@ -8,10 +8,34 @@ import sys
 from pathlib import Path
 
 from . import __version__, checklist, hooks, ledger, report
-from .config import CONFIG_NAME, Config, ConfigError, detect_checks, load, render_default
+from .config import CONFIG_NAME, Config, ConfigError, detect_checks, load, render_default, valid_check_name
 from .gitio import GitError, Repo, atomic_write
 from .runner import describe, run_check
 from .verdict import Verdict, evaluate, stamp_value
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def _check_spec(text: str) -> tuple[str, str]:
+    name, sep, command = text.partition("=")
+    name, command = name.strip(), command.strip()
+    if not sep:
+        raise argparse.ArgumentTypeError(f"{text!r}: expected NAME=COMMAND, e.g. tests=\"pytest -q\"")
+    if not valid_check_name(name):
+        raise argparse.ArgumentTypeError(
+            f"bad check name {name!r}: use letters, digits, '_', '-' or '.', starting with a letter or digit, up to 64 characters"
+        )
+    if not command:
+        raise argparse.ArgumentTypeError(f"check {name!r} has no command (NAME=COMMAND)")
+    return name, command
 
 
 def _repo() -> Repo:
@@ -26,7 +50,12 @@ def cmd_init(a: argparse.Namespace) -> int:
     else:
         checks = detect_checks(repo.root)
         if a.check:
-            checks = dict(c.split("=", 1) for c in a.check)
+            names = [n for n, _ in a.check]
+            dupes = sorted({n for n in names if names.count(n) > 1})
+            if dupes:
+                print(f"testedtree: check defined twice: {', '.join(dupes)}", file=sys.stderr)
+                return 2
+            checks = dict(a.check)
         atomic_write(cfg_path, render_default(checks))
         print(f"wrote {CONFIG_NAME} with checks: {', '.join(checks) or 'tests (edit the command!)'}")
     cl = repo.root / ".testedtree" / "checklist.toml"
@@ -40,6 +69,10 @@ def cmd_init(a: argparse.Namespace) -> int:
 def cmd_install(a: argparse.Namespace) -> int:
     repo = _repo()
     if a.target == "git":
+        stray = [flag for flag, given in (("--settings", a.settings), ("--print", a.print), ("--command", a.command)) if given]
+        if stray:
+            print(f"testedtree: {', '.join(stray)} only applies to `testedtree install claude` (nothing installed)", file=sys.stderr)
+            return 2
         for line in hooks.install_git(repo):
             print(line)
         return 0
@@ -124,19 +157,29 @@ def cmd_gate(a: argparse.Namespace) -> int:
     return 0 if v.ok else 1
 
 
+def _tree(repo: Repo, ref: str, rng: str) -> str:
+    """Tree of a ref named in --range. An unknown ref is an error, not an empty tree:
+    a mistyped range must not read as "no checklist items match"."""
+    tree = repo.tree_of(ref)
+    if tree is None:
+        raise ValueError(f"--range {rng!r}: unknown revision {ref!r}")
+    return tree
+
+
 def _range_trees(repo: Repo, rng: str | None, staged: bool) -> tuple[str, str]:
     if rng:
         if "..." in rng:
             a, b = rng.split("...", 1)
-            b = b or "HEAD"
+            a, b = a or "HEAD", b or "HEAD"
+            _tree(repo, a, rng), _tree(repo, b, rng)
             base = repo.merge_base(a, b)
             if base is None:
                 raise GitError(["merge-base"], 1, f"no merge base for {rng}")
-            return repo.tree_of(base) or repo.empty_tree(), repo.tree_of(b) or repo.empty_tree()
+            return _tree(repo, base, rng), _tree(repo, b, rng)
         if ".." in rng:
             a, b = rng.split("..", 1)
-            return repo.tree_of(a) or repo.empty_tree(), repo.tree_of(b or "HEAD") or repo.empty_tree()
-        return repo.tree_of(rng) or repo.empty_tree(), repo.tree_of("HEAD") or repo.empty_tree()
+            return _tree(repo, a or "HEAD", rng), _tree(repo, b or "HEAD", rng)
+        return _tree(repo, rng, rng), _tree(repo, "HEAD", rng)
     return repo.head_tree(), repo.staged_tree() if staged else repo.worktree_tree()
 
 
@@ -210,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("init", help=f"write {CONFIG_NAME} (detected checks) and an example checklist")
-    s.add_argument("--check", action="append", metavar="NAME=COMMAND", help="define a check instead of detecting")
+    s.add_argument("--check", action="append", type=_check_spec, metavar="NAME=COMMAND", help="define a check instead of detecting")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_init)
 
@@ -252,13 +295,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("report", help="share of commits tested as committed, from trailers")
     s.add_argument("--range", default="HEAD")
-    s.add_argument("--limit", type=int, default=500)
+    s.add_argument("--limit", type=_positive_int, default=500, help="newest N commits (default 500)")
     s.add_argument("--format", choices=["text", "md", "json"], default="text")
     s.add_argument("--fail-on", choices=["none", "unstamped"], help="exit 1 if any non-merge commit is untested")
     s.set_defaults(fn=cmd_report)
 
     s = sub.add_parser("ledger", help="show recent evidence records")
-    s.add_argument("-n", type=int, default=20)
+    s.add_argument("-n", type=_positive_int, default=20, help="how many recent records (default 20)")
     s.set_defaults(fn=cmd_ledger)
 
     s = sub.add_parser("hook", help="agent hook adapter (reads the hook payload on stdin)")
@@ -276,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.fn(args))
-    except (GitError, ConfigError, checklist.ChecklistError, RuntimeError, ValueError) as exc:
+    except (GitError, ConfigError, checklist.ChecklistError, RuntimeError, ValueError, OSError) as exc:
         print(f"testedtree: {exc}", file=sys.stderr)
         return 2
 

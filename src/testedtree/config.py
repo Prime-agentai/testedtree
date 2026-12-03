@@ -24,6 +24,11 @@ DEFAULT_CHECKLIST = ".testedtree/checklist.toml"
 Mode = Literal["off", "observe", "enforce"]
 Coverage = Literal["paths", "exact"]
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def valid_check_name(name: str) -> bool:
+    return bool(_NAME_RE.match(name))
 
 
 class ConfigError(ValueError):
@@ -208,6 +213,7 @@ def render_default(checks: dict[str, str]) -> str:
         "",
     ]
     for name, run in checks.items():
-        lines += [f"[checks.{name}]", f"run = {json.dumps(run)}","# match = ['^uv run pytest( -q)?$']   # extra agent commands that count as this check", ""]
+        key = name if _BARE_KEY_RE.match(name) else json.dumps(name)  # a dot would otherwise nest the table
+        lines += [f"[checks.{key}]", f"run = {json.dumps(run)}","# match = ['^uv run pytest( -q)?$']   # extra agent commands that count as this check", ""]
     lines += ["[checklist]", f'file = "{DEFAULT_CHECKLIST}"', '# base = "origin/main"   # read the checklist from here (default: HEAD)', ""]
     return "\n".join(lines)
