@@ -210,7 +210,6 @@ def _add_trailer(msg_file: Path, trailer: str, comment_char: str) -> None:
 # -- Claude Code adapter -------------------------------------------------------
 
 _COMMIT_RE = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-[Cc]\s+\S+)*\s+commit(?![\w-])")
-_ENV_PREFIX = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
 _REDIRECT = re.compile(r"\s*(?:\d*>>?|<)\s*(?:&\d+|\S+)")
 
 
@@ -223,6 +222,9 @@ def matched_checks(cfg: Config, command: str) -> list[Check]:
 
     Only ``&&`` chains are accepted: with ``;``, ``||``, a pipe or a background
     ``&`` the tool's exit code no longer tells us the check passed.
+    An environment prefix (``PYTEST_ADDOPTS=-k smoke pytest``) can change what
+    runs, so it is part of the command: it counts only if ``run`` or a
+    ``match`` regex names it.
     """
     cmd = command.strip()
     if not cmd or "\n" in cmd:
@@ -235,7 +237,6 @@ def matched_checks(cfg: Config, command: str) -> list[Check]:
         return []
     hits: list[Check] = []
     for seg in segs:
-        seg = _ENV_PREFIX.sub("", seg)
         seg = _REDIRECT.sub("", seg).strip()
         for chk in cfg.checks.values():
             if chk not in hits and chk.matches_command(seg):

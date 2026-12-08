@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-12-08)
+
+- The Claude Code hook no longer ignores environment prefixes when it decides whether a command was a check. `PYTEST_ADDOPTS=-k smoke python -m pytest -q` used to count as a full run of `python -m pytest -q`. A prefixed command now counts only if `run` or a `match` regex includes the prefix. **Upgrade note:** if your agent runs checks as `CI=1 <check>`, add `match = ['CI=1 <check>']`.
+
 ## 0.1.2 (2026-12-08)
 
 Trust-boundary hardening: an agent can write `.git/config`, hook files and the index, and testedtree's own git calls run in that repo, sometimes outside the agent's sandbox (the Claude Code hook) or for a human or CI. The pattern comes from [FreeDaDon/tac](https://github.com/FreeDaDon/tac), which hardened its orchestrator's git the same way. Each item below was shown with a test that failed on 0.1.1.

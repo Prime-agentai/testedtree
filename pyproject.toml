@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "testedtree"
-version = "0.1.2"
+version = "0.1.3"
 description = "Only commit the tree you tested: tree-bound verification evidence, a commit gate (observe/enforce), a Tested-Tree trailer on every commit, and a diff-triggered checklist read from the base branch. For Claude Code, Codex and any agent or human. Zero dependencies."
 readme = "README.md"
 license = { text = "MIT" }

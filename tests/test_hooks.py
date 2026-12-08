@@ -156,7 +156,10 @@ def _payload(sb: Sandbox, event: str, command: str, tuid: str = "toolu_1", sessi
     [
         ("{PY} check_app.py", ["tests"]),
         ("cd sub && {PY} check_app.py", ["tests"]),
-        ("CI=1 {PY} check_app.py > out.log 2>&1", ["tests"]),
+        ("{PY} check_app.py > out.log 2>&1", ["tests"]),
+        ("CI=1 {PY} check_app.py", []),
+        ("PYTEST_ADDOPTS=-ksmoke {PY} check_app.py", []),
+        ("cd sub && PYTHONPATH=stub {PY} check_app.py", []),
         ("{PY} check_app.py && {PY} lint_app.py", ["tests", "lint"]),
         ("{PY} check_app.py || true", []),
         ("{PY} check_app.py; true", []),
@@ -176,6 +179,17 @@ def test_match_regexes_widen_on_purpose() -> None:
     cfg = config.parse('[checks.tests]\nrun = "pytest -q"\nmatch = [\'(uv run )?pytest( -q)?\']\n', "t")
     assert [c.name for c in hooks.matched_checks(cfg, "uv run pytest")] == ["tests"]
     assert hooks.matched_checks(cfg, "pytest tests/test_one.py") == []
+
+
+def test_env_prefix_counts_only_when_configured() -> None:
+    # PYTEST_ADDOPTS=-ksmoke runs a narrowed suite: a prefix can change what the check runs,
+    # so a prefixed command counts only if `run` or a `match` regex names the prefix.
+    cfg = config.parse("[checks.tests]\nrun = \"pytest -q\"\nmatch = ['CI=1 pytest -q']\n", "t")
+    assert [c.name for c in hooks.matched_checks(cfg, "CI=1 pytest -q > log 2>&1")] == ["tests"]
+    assert hooks.matched_checks(cfg, "PYTEST_ADDOPTS=-ksmoke pytest -q") == []
+    assert hooks.matched_checks(cfg, "CI=1 PYTEST_ADDOPTS=-ksmoke pytest -q") == []
+    cfg = config.parse("[checks.tests]\nrun = \"CI=1 pytest -q\"\n", "t")
+    assert [c.name for c in hooks.matched_checks(cfg, "CI=1 pytest -q")] == ["tests"]
 
 
 def test_is_git_commit() -> None:
