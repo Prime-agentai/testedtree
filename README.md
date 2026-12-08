@@ -168,6 +168,7 @@ This writes the PR's tested/untested table and the triggered checklist to the jo
 ## Honest limits
 
 - **Threat model: mistakes, not malice.** The ledger is a local file. An agent determined to forge a JSON line can, just as it could edit any local hook, and `--no-verify` skips git hooks. The stamp, the report and CI (which re-runs your tests anyway) are the backstop. testedtree closes the common honest gaps: stale runs, narrowed runs, lying pipes, and never running at all.
+- **testedtree's own git calls are not a way in.** Repo config, hook files and index bits the agent writes cannot make them run a program (fsmonitor, hooks, textconv, gpg, trailer commands) or change the snapshot, the checklist diff or the stamp. That matters because the Claude Code hook runs outside the agent's sandbox, and `status`, `checklist` and `report` are run by humans and CI. Clean/smudge filters still apply, because the snapshot must hash files the way `git add` will (Git LFS).
 - **"Passed on identical files" is not "correct".** A green check proves only what the check checks, so write good checks. The checklist exists for what tests can't see.
 - **`--amend`** is judged against the current HEAD, so only the delta being amended in has to be covered.
 - **Hook capture** needs the exact configured command, or one of your `match` regexes. A `cd sub && pytest` run from a subdirectory still counts, and the tree snapshot is always repo-wide.

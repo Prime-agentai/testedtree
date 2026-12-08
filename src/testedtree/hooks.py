@@ -18,7 +18,9 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -182,11 +184,27 @@ def commit_msg(repo: Repo, msg_file: Path) -> int:
     decision = ledger.read_decision(repo, tree) or {}
     override = decision.get("override") if (not v.ok and decision.get("decision") == "override") else None
     value = stamp_value(v, override=override if isinstance(override, str) else None)
-    git(
-        ["interpret-trailers", "--in-place", "--if-exists", "replace", "--trailer", f"{TRAILER}: {value}", str(msg_file)],
-        repo.root,
-    )
+    _add_trailer(msg_file, f"{TRAILER}: {value}", cc)
     return 0
+
+
+def _add_trailer(msg_file: Path, trailer: str, comment_char: str) -> None:
+    """``git interpret-trailers`` with no config at all.
+
+    Run inside the repo it would obey ``trailer.<token>.cmd`` from repo config,
+    which can rewrite our value and adds every other configured trailer to the
+    commit. Outside any repo, with global and system config off, it adds ours only.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory() as tmp:
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CEILING_DIRECTORIES=str(Path(tmp).parent))
+        proc = subprocess.run(
+            ["git", "-c", f"core.commentChar={comment_char}", "interpret-trailers", "--in-place",
+             "--if-exists", "replace", "--trailer", trailer, str(msg_file.resolve())],
+            cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+        )
+    if proc.returncode != 0:
+        raise GitError(["interpret-trailers"], proc.returncode, proc.stderr)
 
 
 # -- Claude Code adapter -------------------------------------------------------

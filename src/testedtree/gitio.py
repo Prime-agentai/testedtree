@@ -3,6 +3,13 @@
 Everything here talks to git through subprocess with an explicit argument list
 (no shell). Trees are identified by git's own object ids, so evidence recorded
 in one worktree is valid for identical content anywhere in the same repository.
+
+The repository's config, hook files and index are written by whoever works in
+it, an agent included, while testedtree's own git calls may run outside that
+agent's sandbox (the Claude Code hook) or for a human or CI. So every call pins
+the settings that would run a program on the command line, which outranks every
+config file, and the snapshot never trusts the index's cached idea of what
+changed (fsmonitor, a weakened stat check, assume-unchanged bits).
 """
 
 from __future__ import annotations
@@ -25,6 +32,13 @@ class GitError(RuntimeError):
         self.stderr = stderr
 
 
+# None of testedtree's git calls needs a hook, fsmonitor or signature check, and
+# each of them would run a program named in repo config.
+PINNED = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "log.showSignature=false")
+# For the snapshot: compare full stat data (with ctime) before trusting the index's cached blob.
+FULL_STAT = ("-c", "core.checkStat=default", "-c", "core.trustctime=true")
+
+
 def git(
     args: list[str],
     cwd: Path,
@@ -32,6 +46,7 @@ def git(
     env: dict[str, str] | None = None,
     input_text: str | None = None,
     check: bool = True,
+    pinned: bool = True,
 ) -> str:
     """Run ``git <args>`` in ``cwd`` and return stdout (text, untouched)."""
     full_env = None
@@ -39,7 +54,7 @@ def git(
         full_env = dict(os.environ)
         full_env.update(env)
     proc = subprocess.run(
-        ["git", *args],
+        ["git", *(PINNED if pinned else ()), *args],
         cwd=str(cwd),
         env=full_env,
         input=input_text,
@@ -116,6 +131,9 @@ class Repo:
         touched. Copying the real index keeps git's stat cache, so this is an
         incremental ``git add -A``, not a full rehash. Blobs for untracked files
         are written to the object store as loose objects; ``git gc`` prunes them.
+
+        The copy's assume-unchanged and skip-worktree bits are cleared for files
+        present on disk: a check reads those bytes, so the snapshot must too.
         """
         tmpdir = self.state_dir / "tmp"
         tmpdir.mkdir(exist_ok=True)
@@ -125,7 +143,19 @@ class Repo:
             if real_index.exists():
                 shutil.copyfile(real_index, tmp_index)
             env = {"GIT_INDEX_FILE": str(tmp_index)}
-            self.run(["add", "-A", "--", ":/"], env=env)
+            hidden = [
+                entry[2:]
+                for entry in self.run(["ls-files", "-v", "-z"], env=env).split("\0")
+                if entry[:1].islower() or entry[:1] == "S"
+            ]
+            on_disk = [p for p in hidden if os.path.lexists(self.root / p)]
+            if on_disk:
+                self.run(
+                    ["update-index", "--no-assume-unchanged", "--no-skip-worktree", "-z", "--stdin"],
+                    env=env,
+                    input_text="".join(p + "\0" for p in on_disk),
+                )
+            self.run([*FULL_STAT, "add", "-A", "--", ":/"], env=env)
             return self.run(["write-tree"], env=env).strip()
         finally:
             try:
@@ -171,6 +201,10 @@ class Repo:
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
+                "--no-textconv",
+                "--text",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "--no-renames",
                 "-U0",
                 old_tree,
@@ -179,7 +213,8 @@ class Repo:
         )
 
     def hooks_dir(self) -> Path:
-        out = git(["config", "--get", "core.hooksPath"], self.root, check=False).strip()
+        """Where the user's hooks live: their real core.hooksPath, not the pinned one."""
+        out = git(["config", "--get", "core.hooksPath"], self.root, check=False, pinned=False).strip()
         if out:
             p = Path(out).expanduser()
             return p if p.is_absolute() else (self.root / p)

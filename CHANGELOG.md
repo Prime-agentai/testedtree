@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 (2026-12-08)
+
+Trust-boundary hardening: an agent can write `.git/config`, hook files and the index, and testedtree's own git calls run in that repo, sometimes outside the agent's sandbox (the Claude Code hook) or for a human or CI. The pattern comes from [FreeDaDon/tac](https://github.com/FreeDaDon/tac), which hardened its orchestrator's git the same way. Each item below was shown with a test that failed on 0.1.1.
+
+- No testedtree git call runs a program from repo config or hook files any more. `core.fsmonitor`, `core.hooksPath` (a `post-index-change` hook fired on every snapshot) and `log.showSignature` (which ran `gpg.program` during `report`) are pinned on the command line. `testedtree install` still writes to your real `core.hooksPath`.
+- The checklist diff ignores textconv drivers and binary attributes, and pins the `a/` `b/` prefixes. Before, a `*.py -diff` line in a committed `.gitattributes` hid every added line from the checklist, in CI too; a textconv driver could run a program and rewrite the lines; `diff.noprefix` moved files under `b/` out of an item's scope.
+- The snapshot is the bytes on disk. Files marked assume-unchanged or skip-worktree that exist on disk are read, and the stat check is pinned to its full form (`core.checkStat`, `core.trustctime`). Before, a check could pass on the disk copy while the snapshot, and so the stamp, vouched for a different staged blob.
+- The `Tested-Tree` trailer is added with no git config at all. Before, `trailer.Tested-Tree.cmd` in repo config rewrote an untested commit's `none (...)` stamp to `tests@...`, and every other trailer with a configured `cmd` was added to each commit.
+
 ## 0.1.1 (2026-12-03)
 
 Argument and settings-file hardening, found by running the CLI with awkward values.
