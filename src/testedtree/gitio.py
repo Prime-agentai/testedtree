@@ -134,6 +134,14 @@ class Repo:
 
         The copy's assume-unchanged and skip-worktree bits are cleared for files
         present on disk: a check reads those bytes, so the snapshot must too.
+        The copy keeps the index's mtime: git rehashes an entry whose file
+        changed in the second the index was written (same size, same stat)
+        only because its mtime is not older than the index file's own.
+
+        ``git add`` runs the clean filter of every driver ``.gitattributes``
+        names, and the repo's config can name any program as one. Drivers the
+        repo config touches are pinned to the operator's own (global or system)
+        definition, or to none.
         """
         tmpdir = self.state_dir / "tmp"
         tmpdir.mkdir(exist_ok=True)
@@ -141,8 +149,8 @@ class Repo:
         real_index = self.git_dir / "index"
         try:
             if real_index.exists():
-                shutil.copyfile(real_index, tmp_index)
-            env = {"GIT_INDEX_FILE": str(tmp_index)}
+                shutil.copy2(real_index, tmp_index)
+            env = {"GIT_INDEX_FILE": str(tmp_index), **self._filter_pins()}
             hidden = [
                 entry[2:]
                 for entry in self.run(["ls-files", "-v", "-z"], env=env).split("\0")
@@ -162,6 +170,47 @@ class Repo:
                 tmp_index.unlink()
             except FileNotFoundError:
                 pass
+
+    def _filter_pins(self) -> dict[str, str]:
+        """Config, as GIT_CONFIG_* env, that takes every repo-defined filter driver away.
+
+        A driver named by any key outside the global and system scopes (local,
+        worktree, or a file those include) gets each of its keys set again from
+        global/system alone: absent there means no command and not required. An
+        env pair rather than ``-c``, because a driver name may contain ``=``.
+        ``process`` is pinned only when the repo sets it: any value, even an
+        empty one, makes git skip ``clean`` (an empty one then runs nothing).
+        """
+        proc = subprocess.run(
+            ["git", *PINNED, "config", "--show-scope", "--includes", "-z", "--get-regexp", r"^filter\."],
+            cwd=str(self.root),
+            capture_output=True,
+        )
+        if proc.returncode not in (0, 1):  # 1: no filter keys at all
+            raise GitError(["config"], proc.returncode, proc.stderr.decode(errors="replace"))
+        fields = proc.stdout.split(b"\0")
+        trusted: dict[bytes, bytes] = {}
+        untrusted: dict[bytes, set[bytes]] = {}
+        for scope, entry in zip(fields[0::2], fields[1::2]):
+            key, sep, value = entry.partition(b"\n")
+            name, _, part = key[len(b"filter."):].rpartition(b".")
+            if scope in (b"global", b"system"):
+                trusted[key] = value if sep else b"true"  # a bare key is boolean true
+            elif name:
+                untrusted.setdefault(name, set()).add(part)
+        base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        pins: list[tuple[bytes, bytes]] = []
+        for name, parts in sorted(untrusted.items()):
+            for part, default in ((b"clean", b""), (b"smudge", b""), (b"process", b""), (b"required", b"false")):
+                key = b"filter." + name + b"." + part
+                if part == b"process" and key not in trusted and part not in parts:
+                    continue
+                pins.append((key, trusted.get(key, default)))
+        env = {"GIT_CONFIG_COUNT": str(base + len(pins))} if pins else {}
+        for i, (key, value) in enumerate(pins, start=base):
+            env[f"GIT_CONFIG_KEY_{i}"] = os.fsdecode(key)
+            env[f"GIT_CONFIG_VALUE_{i}"] = os.fsdecode(value)
+        return env
 
     def changed_paths(self, old_tree: str, new_tree: str) -> list[str]:
         """Paths whose blob (or mode, or presence) differs between two trees."""

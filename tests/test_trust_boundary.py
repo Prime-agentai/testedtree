@@ -65,6 +65,40 @@ def test_repo_fsmonitor_is_never_run_by_testedtree(adopted: Sandbox) -> None:
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("key", ["clean", "process", "required-clean", "included-clean"])
+def test_repo_filter_driver_is_never_run_by_testedtree(adopted: Sandbox, key: str) -> None:
+    sb = adopted
+    cmd, marker = _probe(sb, "filter")
+    sb.write(".gitattributes", "*.py filter=probe\n")
+    if key == "included-clean":
+        included = sb.root.parent / "agent.gitconfig"
+        included.write_text(f'[filter "probe"]\n\tclean = {cmd}\n', encoding="utf-8")
+        sb.git("config", "include.path", str(included))
+    else:
+        sb.git("config", f"filter.probe.{key.removeprefix('required-')}", cmd)
+        if key.startswith("required-"):
+            sb.git("config", "filter.probe.required", "true")
+    sb.write("app.py", "print('v2')\n")
+    _snapshot_calls(sb)
+    assert not marker.exists()
+
+
+def test_global_filter_driver_still_applies_over_a_repo_override(sb: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operator's own drivers (Git LFS) keep working; only the repo's say is dropped."""
+    monkeypatch.setenv("HOME", sb.env["HOME"])
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    sb.git("config", "--global", "filter.upper.clean", "tr a-z A-Z")
+    cmd, marker = _probe(sb, "filter")
+    sb.git("config", "filter.upper.clean", cmd)
+    sb.write(".gitattributes", "*.txt filter=upper\n")
+    sb.write("note.txt", "shout\n")
+    from testedtree.gitio import Repo
+
+    repo = Repo.find(sb.root)
+    assert repo.show_file(repo.worktree_tree(), "note.txt") == "SHOUT\n"
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("via_config", [False, True])
 def test_repo_hooks_are_never_run_by_testedtree(adopted: Sandbox, via_config: bool) -> None:
     sb = adopted
@@ -182,6 +216,35 @@ def test_snapshot_ignores_a_weakened_stat_check(adopted: Sandbox) -> None:
     time.sleep(1.1)  # the rewrite gets a later ctime second, which only the full stat check compares
     sb.write("app.py", "OKAY\n")  # same size, same mtime
     os.utime(app, (old, old))
+    assert sb.tt("run", "tests").returncode == 0
+    r = sb.git("commit", "-m", "never tested", check=False)
+    assert r.returncode != 0, "the staged BUG version was never tested but the gate let it through"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="st_ctime is the creation time on Windows")
+def test_snapshot_rehashes_a_racily_clean_file(adopted: Sandbox) -> None:
+    """An edit in the second the index was written matches its stat; only git's racy check sees it.
+
+    That check compares the file's mtime with the index file's own mtime, so the
+    snapshot's scratch copy of the index must keep the original's.
+    """
+    sb = adopted
+    app, index = sb.root / "app.py", sb.root / ".git" / "index"
+    old = time.time() - 300
+    for _ in range(5):
+        while time.time() % 1 > 0.5:  # start early in a second so both writes share its ctime
+            time.sleep(0.05)
+        sb.write("app.py", "BUG!\n")
+        os.utime(app, (old, old))
+        sb.git("add", "app.py")  # staged: the failing version
+        sb.write("app.py", "OKAY\n")  # on disk: same size, same mtime
+        os.utime(app, (old, old))
+        os.utime(index, (old, old))  # the index was written in that same second: racily clean
+        staged_ctime = int(sb.git("ls-files", "--debug", "app.py").stdout.split("ctime: ")[1].split(":")[0])
+        if staged_ctime == int(app.stat().st_ctime):
+            break
+    else:
+        pytest.skip("could not land both writes in one ctime second")
     assert sb.tt("run", "tests").returncode == 0
     r = sb.git("commit", "-m", "never tested", check=False)
     assert r.returncode != 0, "the staged BUG version was never tested but the gate let it through"

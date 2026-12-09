@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Two more ways the working-tree snapshot could be steered from inside the repo. Each was shown with a test that failed on 0.1.3.
+
+- A filter driver defined in repo config no longer runs. `.gitattributes` plus `filter.<name>.clean` (or `process`, or a file pulled in by `include.path`) made the snapshot's `git add` run any program, outside the agent's sandbox when the hook fired. Drivers the repo config touches are now pinned to their global or system definition, or to none, so Git LFS set up with `git lfs install` keeps working. **Upgrade note:** a driver defined only in `.git/config` (for example `git lfs install --local`) no longer applies to the snapshot, so its files read as changed; define it globally instead.
+- An edit made in the same second as the last index write, keeping the file's size and mtime, no longer slips past the snapshot. The scratch index copy now keeps the real index's mtime, which git's racy-entry check relies on. Before, `run` could record evidence for the staged version while the check had read a different one on disk, and the gate then let the untested staged version commit.
+
 ## 0.1.3 (2026-12-08)
 
 - The Claude Code hook no longer ignores environment prefixes when it decides whether a command was a check. `PYTEST_ADDOPTS=-k smoke python -m pytest -q` used to count as a full run of `python -m pytest -q`. A prefixed command now counts only if `run` or a `match` regex includes the prefix. **Upgrade note:** if your agent runs checks as `CI=1 <check>`, add `match = ['CI=1 <check>']`.
