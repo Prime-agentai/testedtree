@@ -127,6 +127,34 @@ def test_empty_message_is_not_kept_alive_by_the_trailer(adopted: Sandbox) -> Non
     assert "Tested-Tree" not in sb.last_message()
 
 
+def test_merge_message_without_final_newline_still_gets_a_real_trailer(adopted: Sandbox) -> None:
+    """`git merge -m msg` passes the commit-msg hook "msg" with no newline at the end."""
+    sb = adopted
+    sb.git("checkout", "-q", "-b", "feature")
+    sb.write("feature.py", "print('f')\n")
+    sb.tt("run", "tests")
+    assert sb.commit_all("feature").returncode == 0
+    sb.git("checkout", "-q", "main")
+    sb.write("other.py", "print('o')\n")
+    sb.tt("run", "tests")
+    assert sb.commit_all("other").returncode == 0
+    sb.tt("run", "tests")
+    sb.git("merge", "--no-ff", "feature", "-m", "merge feature")
+    msg = sb.last_message()
+    assert "merge feature\n\nTested-Tree: " in msg, msg
+    trailers = sb.git("log", "-1", "--format=%(trailers:key=Tested-Tree,valueonly)").stdout.strip()
+    assert trailers, "git does not parse the stamp as a trailer"
+    report = sb.tt("report", "--range", "HEAD^..HEAD").stdout
+    assert "unstamped 0" in report, report
+
+
+def test_trailer_is_appended_to_a_message_file_without_trailing_newline(tmp_path: Path) -> None:
+    f = tmp_path / "MSG"
+    f.write_bytes(b"merge")
+    hooks._add_trailer(f, "Tested-Tree: pass (no file changes)", "#")
+    assert f.read_bytes() == b"merge\n\nTested-Tree: pass (no file changes)\n"
+
+
 def test_checklist_items_are_shown_from_head(adopted: Sandbox) -> None:
     sb = adopted
     sb.write(".testedtree/checklist.toml", '[[item]]\nid = "app-entry"\npaths = ["app.py"]\ncheck = "Did you run the app by hand?"\n')

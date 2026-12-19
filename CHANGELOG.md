@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (2026-12-19)
+
+- `git merge -m "msg"` commits are stamped properly. Git hands the commit-msg hook a message with no final newline there, and `git interpret-trailers` then glued `Tested-Tree:` onto the subject line with no blank line. That line is not a trailer, so `git log --format=%(trailers)` found nothing and `testedtree report` counted the merge as unstamped. The hook now ends the message with a newline first. Found by probing merge, cherry-pick, rebase and amend in a scratch repo; `tests/test_hooks.py` has two tests for it, both failing on 0.1.3.
+- README "Honest limits" now says that `git cherry-pick` and `git rebase` do not run the pre-commit hook (checked on git 2.43: an untested cherry-picked commit went in with no stamp and no block), so those commits show up as `unstamped` in `report`.
+- Also in this release, the two fixes below that were merged after 0.1.3:
 
 Two more ways the working-tree snapshot could be steered from inside the repo. Each was shown with a test that failed on 0.1.3.
 

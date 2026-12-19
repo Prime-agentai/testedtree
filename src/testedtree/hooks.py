@@ -196,6 +196,12 @@ def _add_trailer(msg_file: Path, trailer: str, comment_char: str) -> None:
     commit. Outside any repo, with global and system config off, it adds ours only.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # `git merge -m msg` hands the hook a message with no final newline; interpret-trailers
+    # then glues the trailer onto the subject line, where it is no trailer at all and
+    # `report` counts the commit as unstamped.
+    raw = msg_file.read_bytes()
+    if raw and not raw.endswith(b"\n"):
+        msg_file.write_bytes(raw + b"\n")
     with tempfile.TemporaryDirectory() as tmp:
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CEILING_DIRECTORIES=str(Path(tmp).parent))
         proc = subprocess.run(
