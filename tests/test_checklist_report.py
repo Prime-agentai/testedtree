@@ -186,3 +186,77 @@ def test_outside_a_repo_is_a_clean_error(tmp_path: object) -> None:
 
     r = subprocess.run([sys.executable, "-m", "testedtree", "status"], cwd=str(tmp_path), capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(SRC), "GIT_CEILING_DIRECTORIES": str(tmp_path)})
     assert r.returncode == 2 and "not inside a git working tree" in r.stderr
+
+
+def _diff(path: str, removed: list[str], added: list[str]) -> list[checklist.FileDiff]:
+    return [checklist.FileDiff(path, added=added, removed=removed)]
+
+
+NET_ITEM = """
+[[item]]
+id = "tw"
+paths = ["tests/**"]
+removed = ['\\bassert']
+net = true
+check = "x"
+"""
+
+
+def test_net_ignores_assertions_that_were_rewritten_or_reformatted() -> None:
+    items = checklist.parse(NET_ITEM)
+    rewritten = _diff("tests/t.py", ["    assert (", "        a == b", "    )"], ["    assert a == b"])
+    assert checklist.match(items, rewritten) == []
+
+
+def test_net_fires_on_a_net_loss_and_on_a_deleted_file() -> None:
+    items = checklist.parse(NET_ITEM)
+    lost = _diff("tests/t.py", ["    assert a", "    assert b"], ["    assert a"])
+    assert [h.paths for h in checklist.match(items, lost)] == [("tests/t.py",)]
+    gone = _diff("tests/t.py", ["    assert a"], [])
+    assert len(checklist.match(items, gone)) == 1
+
+
+def test_net_is_judged_per_file_so_new_tests_elsewhere_cannot_hide_a_loss() -> None:
+    items = checklist.parse(NET_ITEM)
+    diff = _diff("tests/old.py", ["    assert a"], []) + _diff("tests/new.py", [], ["    assert 1", "    assert 2"])
+    hits = checklist.match(items, diff)
+    assert [h.paths for h in hits] == [("tests/old.py",)]
+
+
+def test_without_net_any_removed_assert_still_fires() -> None:
+    items = checklist.parse(NET_ITEM.replace("net = true\n", ""))
+    rewritten = _diff("tests/t.py", ["    assert a"], ["    assert a == 1"])
+    assert len(checklist.match(items, rewritten)) == 1
+
+
+def test_net_misuse_is_a_parse_error() -> None:
+    base = '[[item]]\nid="a"\ncheck="x"\n'
+    with pytest.raises(checklist.ChecklistError, match="needs `removed`"):
+        checklist.parse(base + "net = true\n")
+    with pytest.raises(checklist.ChecklistError, match="needs `removed`"):
+        checklist.parse(base + "net = true\nremoved = ['a']\nadded = ['b']\n")
+    with pytest.raises(checklist.ChecklistError, match="true or false"):
+        checklist.parse(base + "net = 'yes'\nremoved = ['a']\n")
+
+
+def _example_hits(path: str, removed: list[str], added: list[str]) -> set[str]:
+    items = checklist.parse(checklist.EXAMPLE)
+    return {h.item.id for h in checklist.match(items, _diff(path, removed, added))}
+
+
+def test_example_pyproject_edits_fire_only_for_dependency_lines() -> None:
+    # Taken from real histories (llm, click, httpx): release bumps and tool settings are not dependency changes.
+    assert _example_hits("pyproject.toml", ['version = "0.37.3"'], ['version = "0.38"']) == set()
+    assert _example_hits("pyproject.toml", ['    "py3.14", "py3.13",'], ['    "py3.15", "py3.14", "py3.13",']) == set()
+    assert _example_hits("pyproject.toml", ['omit = ["venv/*", "httpx/_compat.py"]'], ['omit = ["venv/*"]']) == set()
+    assert _example_hits("pyproject.toml", [], ['    "click>=8.1",']) == {"python-dependency-change"}
+    assert _example_hits("pyproject.toml", [], ['    "httpx",']) == {"python-dependency-change"}
+    assert _example_hits("sub/pyproject.toml", ['    "sniffio",'], []) == {"python-dependency-change"}
+    assert _example_hits("pkg/pyproject.toml", [], ["    'rich[jupyter] ; python_version<\"3.13\"',"]) == {
+        "python-dependency-change"
+    }
+
+
+def test_example_other_manifests_still_fire_on_any_change() -> None:
+    assert _example_hits("requirements.txt", [], ["requests==2.0"]) == {"dependency-change"}
+    assert _example_hits("uv.lock", ["a"], ["b"]) == {"dependency-change"}

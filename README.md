@@ -104,7 +104,7 @@ For agents and hooks, `testedtree` should be a real command on `PATH`, not just 
 | **Escape hatch** | In `enforce`, a session is let through after `escape_after` blocks (default 2), and the commit is stamped as an override. Humans can use `TESTEDTREE_SKIP="reason" git commit …`. Both stay visible forever. |
 | **Agent capture** | Claude Code `PreToolUse` snapshots the tree. `PostToolUse` (exit 0) / `PostToolUseFailure` (`Exit code N`) record the result. Only the *exact* configured command counts, and only in `&&` chains. `;`, `\|\|`, pipes and `&` make the exit code meaningless, so those runs are ignored. |
 | **Three strikes** | After `strikes` consecutive failures of a check in one session, the agent is told (via `additionalContext`, verified live) to stop, summarise, and ask a human, not to weaken the check. |
-| **Checklist** | `.testedtree/checklist.toml` items fire on path globs and on regexes over **added/removed lines**. They show at commit time and in the PR summary. `report` lists items that never fire, so you can prune them. |
+| **Checklist** | `.testedtree/checklist.toml` items fire on path globs and on regexes over **added/removed lines**. They show at commit time and in the PR summary. `net = true` ignores assertions that were only rewritten or reformatted. `report` lists items that never fire, so you can prune them. How often the defaults fire on real history: [docs/real-world.md](docs/real-world.md). |
 | **Report** | Tested / none / override / skipped / unstamped, split agent vs human (by author or `Co-authored-by`). It also lists policy edits and checklist hit counts. `--format md\|json`, `--fail-on none\|unstamped`. |
 | **Any agent** | The git hooks do the gating, so Codex, Gemini CLI, Cursor, Aider and humans are covered. Without agent hooks, evidence comes from `testedtree run`. The block message tells the agent exactly that, and in our live run it followed it unprompted. |
 | **Zero deps** | Python 3.11+ stdlib and git ≥ 2.32. CI covers Linux, macOS and Windows on 3.11–3.13. |
@@ -141,6 +141,7 @@ base = "origin/main"       # read the checklist from here (default HEAD)
 id = "test-weakened"
 paths = ["tests/**", "**/test_*"]
 removed = ['\bassert', '\bexpect\(']
+net = true                 # only a file that loses more of these lines than it gains
 check = "Assertions were removed from a test: was the behaviour really meant to change?"
 why = "an agent once 'fixed' a failing test by deleting its assert"
 ```

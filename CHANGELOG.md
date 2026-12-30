@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 (2026-12-30)
+
+The four example checklist items were replayed over 1,199 real commits (click, httpx, llm; [docs/real-world.md](docs/real-world.md)). Two of them fired far too often.
+
+- New item option `net = true` (with `removed`, no `added`): a file counts only if it loses more matching lines than it gains. An assertion that was reformatted, rewritten or moved inside a file is no longer "removed". Judged per file, so new tests elsewhere cannot hide a loss. The default `test-weakened` item uses it: 150 -> 50 hits on the 1,199 commits.
+- The default `dependency-change` item no longer lists `pyproject.toml`, which fired on every release version bump and tool-setting edit (103 commits, 32 of them real dependency changes). A new default `python-dependency-change` item fires only on dependency-shaped lines: 38 hits, all 32 real changes still caught.
+- **Upgrade note:** `testedtree init` writes these items only into new checklists. In an existing `.testedtree/checklist.toml`, add `net = true` to your assertion item to get the quieter behaviour; nothing is rewritten for you.
+
 ## 0.1.4 (2026-12-19)
 
 - `git merge -m "msg"` commits are stamped properly. Git hands the commit-msg hook a message with no final newline there, and `git interpret-trailers` then glued `Tested-Tree:` onto the subject line with no blank line. That line is not a trailer, so `git log --format=%(trailers)` found nothing and `testedtree report` counted the merge as unstamped. The hook now ends the message with a newline first. Found by probing merge, cherry-pick, rebase and amend in a scratch repo; `tests/test_hooks.py` has two tests for it, both failing on 0.1.3.

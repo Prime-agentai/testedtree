@@ -7,11 +7,15 @@
     paths = ["src/storage/**", "**/migrations/**"]   # scope (default: every file)
     added = ['\\bALTER TABLE\\b']                      # regexes on added lines
     removed = []                                       # regexes on removed lines
+    net = false                                        # with `removed`: fire only on a net loss in a file
     check = "New fields need safe defaults when an older file is loaded."
     why = "--resume crashed on transcripts written by 2.1.200"
 
 An item fires when a changed file is in scope and, if ``added``/``removed`` are
-given, at least one added/removed line in scope matches one of them. The list
+given, at least one added/removed line in scope matches one of them. With
+``net = true`` (needs ``removed``, no ``added``) a file counts only when more of
+its removed lines match than its added lines do, so an assertion that was
+rewritten, reformatted or moved inside the file is not "removed". The list
 is read from a committed ref (the configured base, else HEAD), never from the
 working copy, so a change can't edit the checklist it is judged by.
 """
@@ -39,6 +43,7 @@ class Item:
     added: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
     why: str = ""
+    net: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,7 +128,7 @@ def parse(text: str, source: str = "checklist") -> list[Item]:
         where = f"{source} item #{n}"
         if not isinstance(d, dict):
             raise ChecklistError(f"{where}: must be a table")
-        bad = set(d) - {"id", "check", "paths", "added", "removed", "why"}
+        bad = set(d) - {"id", "check", "paths", "added", "removed", "why", "net"}
         if bad:
             raise ChecklistError(f"{where}: unknown key(s) {', '.join(sorted(bad))}")
         iid, chk = d.get("id"), d.get("check")
@@ -141,8 +146,13 @@ def parse(text: str, source: str = "checklist") -> list[Item]:
                 re.compile(rx)
             except re.error as exc:
                 raise ChecklistError(f"{where} ({iid}): bad regex {rx!r}: {exc}") from exc
+        net = d.get("net", False)
+        if not isinstance(net, bool):
+            raise ChecklistError(f"{where} ({iid}): net must be true or false")
+        if net and (added or not removed):
+            raise ChecklistError(f"{where} ({iid}): net = true needs `removed` regexes and no `added` ones")
         items.append(
-            Item(iid, chk.strip(), _strs(d.get("paths"), f"{where} paths"), added, removed, str(d.get("why", "")))
+            Item(iid, chk.strip(), _strs(d.get("paths"), f"{where} paths"), added, removed, str(d.get("why", "")), net)
         )
     return items
 
@@ -202,6 +212,11 @@ def match(items: list[Item], diff: list[FileDiff]) -> list[Hit]:
                 continue
             found = [f"+ {ln.strip()}" for ln in fd.added if any(r.search(ln) for r in add_rx)]
             found += [f"- {ln.strip()}" for ln in fd.removed if any(r.search(ln) for r in rem_rx)]
+            if it.net:
+                gone = sum(1 for ln in fd.removed if any(r.search(ln) for r in rem_rx))
+                back = sum(1 for ln in fd.added if any(r.search(ln) for r in rem_rx))
+                if gone <= back:
+                    continue
             if found:
                 paths.append(fd.path)
                 lines.extend(f"{fd.path}: {ln[:160]}" for ln in found[:2])
@@ -248,8 +263,17 @@ EXAMPLE = '''# Diff-triggered checklist. Each item fires only when the diff can 
 
 [[item]]
 id = "dependency-change"
-paths = ["pyproject.toml", "package.json", "go.mod", "Cargo.toml", "*.lock", "requirements*.txt"]
+paths = ["package.json", "go.mod", "Cargo.toml", "*.lock", "requirements*.txt"]
 check = "A dependency changed: is it pinned, licensed compatibly, and needed?"
+
+# pyproject.toml also holds the version and tool settings, so only a line that
+# reads like a dependency counts (a requirement with a specifier, or a bare name).
+[[item]]
+id = "python-dependency-change"
+paths = ["pyproject.toml"]
+added = ['["\\x27]\\s*[A-Za-z0-9][A-Za-z0-9._-]*\\s*(\\[[^\\]]*\\])?\\s*(===|==|~=|!=|<=|>=|<|>|@|;)', '^\\s*["\\x27][A-Za-z0-9][A-Za-z0-9._-]*(\\[[^\\]]*\\])?["\\x27],?\\s*(#.*)?$']
+removed = ['["\\x27]\\s*[A-Za-z0-9][A-Za-z0-9._-]*\\s*(\\[[^\\]]*\\])?\\s*(===|==|~=|!=|<=|>=|<|>|@|;)', '^\\s*["\\x27][A-Za-z0-9][A-Za-z0-9._-]*(\\[[^\\]]*\\])?["\\x27],?\\s*(#.*)?$']
+check = "A Python dependency changed: is it pinned, licensed compatibly, and needed?"
 
 [[item]]
 id = "secrets-in-logs"
@@ -265,5 +289,6 @@ check = "Can this migration run twice, and be rolled back, without data loss?"
 id = "test-weakened"
 paths = ["tests/**", "test/**", "**/*_test.*", "**/*.test.*", "**/test_*"]
 removed = ['\\bassert', '\\bexpect\\(']
+net = true   # fires when a file loses more of these lines than it gains
 check = "Assertions were removed from a test: was the behaviour really meant to change?"
 '''
